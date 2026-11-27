@@ -298,6 +298,10 @@ MM_Scavenger::initialize(MM_EnvironmentBase *env)
 		return false;
 	}
 
+	/* Cache heap ranges for fast "valid object" checks (this can change in an expanding heap situation, so we refetch every cycle) */
+	_heapBase = _extensions->heap->getHeapBase();
+	_heapTop = _extensions->heap->getHeapTop();
+
 	return true;
 }
 
@@ -2763,6 +2767,8 @@ MM_Scavenger::rememberObject(MM_EnvironmentStandard *env, omrobjectptr_t objectP
 		if(_extensions->objectModel.atomicSetRememberedState(objectPtr, STATE_REMEMBERED)) {
 			/* The object has been successfully marked as REMEMBERED - allocate an entry in the remembered set */
 			addToRememberedSetFragment(env, objectPtr);
+		} else if (_extensions->objectModel.getRememberedBits(objectPtr) > STATE_REMEMBERED) {
+			Trc_MM_ParallelScavenger_rescanThreadSlot_rememberedObject(env->getLanguageVMThread(), objectPtr);
 		}
 	}
 }
@@ -3272,8 +3278,12 @@ MM_Scavenger::copyAndForwardThreadSlot(MM_EnvironmentStandard *env, omrobjectptr
 			if (!IS_CONCURRENT_ENABLED && !isInNewSpace) {
 				Trc_MM_ParallelScavenger_copyAndForwardThreadSlot_deferRememberObject(env->getLanguageVMThread(), *objectPtrIndirect);
 				/* the object was tenured while it was referenced from the stack. Undo the forward, and process it in the rescan pass. */
-				_rescanThreadsForRememberedObjects = true;
-				*objectPtrIndirect = objectPtr;
+				//_rescanThreadsForRememberedObjects = true;
+				//*objectPtrIndirect = objectPtr;
+				if (_extensions->objectModel.atomicSwitchReferencedState(*objectPtrIndirect, OMR_TENURED_STACK_OBJECT_CURRENTLY_REFERENCED)) {
+					/* Allocate an entry in the remembered set */
+					addToRememberedSetFragment(env, *objectPtrIndirect);
+				}
 			}
 		} else if (!IS_CONCURRENT_ENABLED) {
 			if (_extensions->isOld(objectPtr)) {
